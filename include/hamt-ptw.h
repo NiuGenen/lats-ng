@@ -9,6 +9,7 @@
 
 void *hamt_get_ptwdata(void);
 void *hamt_get_ptwdata1m(void);
+uint8_t *hamt_get_cputlbdata_page(uint64_t page);
 void hamt_ptwdata_set_mmio(uint64_t base, uint64_t size);
 void hamt_ptwdata_smc_protect(uint64_t base, uint64_t size);
 void hamt_ptwdata_smc_unprotect(uint64_t base, uint64_t size);

@@ -1399,10 +1399,47 @@ void tlb_flush_page_bits_by_mmuidx_all_cpus_synced(CPUState *src_cpu,
 
 extern void tlb_reset_dirty_range_all(ram_addr_t start, ram_addr_t length);
 
+#ifdef CONFIG_LATX_HACK_MEM
+/* BUSY serializes both scanning and unprotecting the same RAM page. */
+enum { CPUTLB_PAGE_UNPROTECTED, CPUTLB_PAGE_BUSY, CPUTLB_PAGE_PROTECTED };
+static uint64_t code_protect_scans;
+static uint64_t code_protect_skips;
+static uint64_t code_protect_waits;
+static gsize code_protect_stats_once;
+static bool code_protect_stats;
+
+static void code_protect_stats_dump(void)
+{
+    fprintf(stderr, "LATX_TLB_PROTECT scans=%" PRIu64 " skips=%" PRIu64
+            " waits=%" PRIu64 "\n", qatomic_read(&code_protect_scans),
+            qatomic_read(&code_protect_skips), qatomic_read(&code_protect_waits));
+}
+
+static bool code_protect_stats_enabled(void)
+{
+    if (g_once_init_enter(&code_protect_stats_once)) {
+        const char *value = getenv("LATX_TLB_PROTECT_STATS");
+
+        code_protect_stats = value && !strcmp(value, "1");
+        if (code_protect_stats) {
+            atexit(code_protect_stats_dump);
+        }
+        g_once_init_leave(&code_protect_stats_once, 1);
+    }
+    return code_protect_stats;
+}
+
+#endif
+
 bool tlb_code_page_is_protected(ram_addr_t ram_addr)
 {
 #ifdef CONFIG_LATX_HACK_MEM
-    return !latx_hack_gpa_in_ram(ram_addr) ||
+    uint8_t *state;
+    if (!latx_hack_gpa_in_ram(ram_addr)) {
+        return true;
+    }
+    state = hamt_get_cputlbdata_page(ram_addr);
+    return state && qatomic_load_acquire(state) == CPUTLB_PAGE_PROTECTED &&
            hamt_ptwdata_smc_page_is_protected(ram_addr);
 #else
     return true;
@@ -1415,15 +1452,49 @@ void tlb_protect_code(ram_addr_t ram_addr)
 {
 #ifdef CONFIG_LATX_HACK_MEM
     if (latx_hack_gpa_in_ram(ram_addr)) {
-        if (!hamt_ptwdata_smc_page_is_protected(ram_addr)) {
-            hamt_protect_code(qemu_ram_addr_to_gpa(ram_addr), 0);
-            hamt_ptwdata_smc_protect_page(ram_addr);
-            tlb_reset_dirty_range_all(ram_addr & TARGET_PAGE_MASK,
-                                      TARGET_PAGE_SIZE);
-        } else if (qemu_tcg_mttcg_enabled() && CPU_NEXT(first_cpu)) {
-            /* Another vCPU may still be completing the first protection. */
-            tlb_reset_dirty_range_all(ram_addr & TARGET_PAGE_MASK,
-                                      TARGET_PAGE_SIZE);
+        uint8_t *state = hamt_get_cputlbdata_page(ram_addr);
+        bool waited = false;
+
+        for (;;) {
+            /* Hardware protection is governed by ptwdata, not cputlbdata. */
+            if (!hamt_ptwdata_smc_page_is_protected(ram_addr)) {
+                hamt_protect_code(qemu_ram_addr_to_gpa(ram_addr), 0);
+                hamt_ptwdata_smc_protect_page(ram_addr);
+            }
+            if (!state) {
+                break;
+            }
+            uint8_t old = qatomic_load_acquire(state);
+            if (old == CPUTLB_PAGE_PROTECTED &&
+                hamt_ptwdata_smc_page_is_protected(ram_addr)) {
+                if (code_protect_stats_enabled()) {
+                    qatomic_inc(&code_protect_skips);
+                }
+                return;
+            }
+            if (old == CPUTLB_PAGE_UNPROTECTED &&
+                qatomic_cmpxchg(state, old, CPUTLB_PAGE_BUSY) == old) {
+                /* An unprotect may have completed while we were waiting. */
+                if (hamt_ptwdata_smc_page_is_protected(ram_addr)) {
+                    break;
+                }
+                qatomic_store_release(state, CPUTLB_PAGE_UNPROTECTED);
+                continue;
+            }
+            if (!waited && code_protect_stats_enabled()) {
+                qatomic_inc(&code_protect_waits);
+                waited = true;
+            }
+            cpu_relax();
+        }
+        tlb_reset_dirty_range_all(ram_addr & TARGET_PAGE_MASK, TARGET_PAGE_SIZE);
+        if (code_protect_stats_enabled()) {
+            qatomic_inc(&code_protect_scans);
+        }
+        if (state) {
+            qatomic_store_release(state,
+                hamt_ptwdata_smc_page_is_protected(ram_addr) ?
+                CPUTLB_PAGE_PROTECTED : CPUTLB_PAGE_UNPROTECTED);
         }
     } else {
         cpu_physical_memory_test_and_clear_dirty(ram_addr & TARGET_PAGE_MASK,
@@ -1444,7 +1515,19 @@ void tlb_unprotect_code(ram_addr_t ram_addr)
 {
 #ifdef CONFIG_LATX_HACK_MEM
     if (latx_hack_gpa_in_ram(ram_addr)) {
+        uint8_t *state = hamt_get_cputlbdata_page(ram_addr);
+        while (state) {
+            uint8_t old = qatomic_load_acquire(state);
+            if (old != CPUTLB_PAGE_BUSY &&
+                qatomic_cmpxchg(state, old, CPUTLB_PAGE_BUSY) == old) {
+                break;
+            }
+            cpu_relax();
+        }
         hamt_ptwdata_smc_unprotect_page(ram_addr);
+        if (state) {
+            qatomic_store_release(state, CPUTLB_PAGE_UNPROTECTED);
+        }
     } else {
         cpu_physical_memory_set_dirty_flag(ram_addr, DIRTY_MEMORY_CODE);
     }

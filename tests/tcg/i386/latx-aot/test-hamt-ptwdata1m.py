@@ -50,6 +50,8 @@ def main():
 #define HAMT_HOLE_ASSERT(p) ((p) != MAP_FAILED)
 #define lsassert(p) assert(p)
 #define lsassertm(p, ...) assert(p)
+#define g_free(p) free(p)
+#define g_malloc0(n) calloc(1, n)
 """ + declarations
     for signature in ("static void *hamt_new_ptwdata(",
                       "static void *hamt_new_ptwdata1m(",
@@ -100,6 +102,7 @@ int main(void)
     }
     assert(!munmap(ptwdata, ptwdata_size));
     assert(!munmap(ptwdata1m, ptwdata1m_size));
+    free(cputlbdata);
     puts("PASS: allocation and 0 -> 255 -> 256 -> 255 -> 0 SMC counts");
 }
 """

@@ -58,6 +58,7 @@
 #define HAMT_PTWRCD_SIZE    (((9)*(_GB_)) >> 12)
 
 uint8_t *ptwdata;
+static uint8_t *cputlbdata;
 uint16_t *ptwdata1m;
 uint64_t ptwdata_size;
 uint64_t ptwdata1m_size;
@@ -100,6 +101,7 @@ static void *hamt_new_ptwdata1m(uint64_t size)
 static void __attribute__((__constructor__)) hamt_ptwdata_init(void)
 {
     ptwdata = hamt_new_ptwdata(HAMT_PTWDATA_SIZE);
+    cputlbdata = g_malloc0(HAMT_PTWDATA_SIZE);
     ptwdata1m = hamt_new_ptwdata1m(HAMT_PTWDATA1M_SIZE);
 }
 
@@ -119,15 +121,22 @@ void hamt_realloc_ptwdata(uint64_t size)
 #endif
 
     if (ptwdata) munmap(ptwdata, ptwdata_size);
+    g_free(cputlbdata);
     if (ptwdata1m) munmap(ptwdata1m, ptwdata1m_size);
 
     ptwdata = hamt_new_ptwdata(size >> 12);
+    cputlbdata = g_malloc0(ptwdata_size);
     ptwdata1m = hamt_new_ptwdata1m(size >> 20);
 }
 
 void *hamt_get_ptwdata(void)
 {
     return ptwdata;
+}
+uint8_t *hamt_get_cputlbdata_page(uint64_t page)
+{
+    g_assert((page >> 12) < ptwdata_size);
+    return &cputlbdata[page >> 12];
 }
 void *hamt_get_ptwdata1m(void)
 {
@@ -201,7 +210,7 @@ void hamt_ptwdata_set_page(uint64_t page, uint8_t v)
 
 bool hamt_ptwdata_smc_page_is_protected(uint64_t page)
 {
-    return ptwdata[(page >> 12)] == 2;
+    return qatomic_read(&ptwdata[(page >> 12)]) == 2;
 }
 
 bool hamt_ptwdata_smc_range_is_protected(uint64_t base, uint64_t size)

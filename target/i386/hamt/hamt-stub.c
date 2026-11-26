@@ -87,6 +87,12 @@ void hamt_ptwdata_smc_protect_page(uint64_t page)
 {
 }
 
+uint8_t *hamt_get_cputlbdata_page(uint64_t page)
+{
+    (void)page;
+    return NULL;
+}
+
 void hamt_ptwdata_smc_unprotect_page(uint64_t page)
 {
 }

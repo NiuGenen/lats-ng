@@ -29,14 +29,18 @@ runs: random code addresses substantially change this tiny-function workload's
 warm cost. Aliases still receive addresses selected by the OS. For warm timing,
 use 256 passes and compare passes 64 onward; two short warm passes are insufficient.
 Run correctness checks with HAMT enabled and disabled, and with multiple vCPUs.
-Parallel vCPU execution deliberately retains the original protection scan.
+Set `LATX_TLB_PROTECT_STATS=1` in the emulator environment to print completed
+scans, skipped scans and waiters at process exit. With HAMT enabled or
+disabled, parallel calls for the same page wait for its first scan and skip
+repeated scans. Hardware TLB protection remains governed by ptwdata.
 
 The Python regression compiles the production `tlb_protect_code`,
 `tlb_set_page_full` and `tlb_set_page_full_fast` with a small MMU fixture.
 Memory-region lookup, locking and final TLB address comparison are replaced;
 scan decisions and write-flag construction are the real production code.
 It checks repeated protection, unprotect/reprotect, single-vCPU MTTCG,
-serialized and parallel multiple vCPUs, stub behavior, read-only pages and
-QEMU's dirty bitmap. The constructors are tested with 4 KiB/2 MiB mappings
+serialized and parallel multiple vCPUs, concurrent scan completion, stub
+behavior, read-only pages and QEMU's dirty bitmap. The constructors are tested
+with 4 KiB/2 MiB mappings
 and protection that completes just before their TLB lock is acquired.
 `CC` can select a compiler or compiler wrapper.
